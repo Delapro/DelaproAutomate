@@ -845,7 +845,103 @@ Function Save-DLPDocumentationWindow {
             -DelayMilliseconds $DelayMilliseconds -App $App
     }
 }
- 
+
+<#
+.SYNOPSIS
+    Speichert den aktuellen internen DeLaPro-Bildschirm als TXT oder BIL.
+
+.DESCRIPTION
+    Im Gegensatz zu Save-DLPDocumentationWindow wird kein grafischer
+    Windows-Screenshot erstellt, sondern der interne Bildschirmspeicher
+    von DeLaPro ausgegeben.
+
+    Die Ausgabe wird durch STRG+F9 ausgelöst. Die Taste ist als passive
+    SET-KEY-Funktion definiert, damit eine laufende GET-Eingabe durch
+    die Bildschirmabfrage nicht verändert wird.
+
+    Der Dateiname wird über den Registry-Wert ScreenCapture vorgegeben:
+    HKCU:\SOFTWARE\easy - innovative software\Delapro\Settings
+
+    .TXT speichert die Bildschirmzeichen als UTF-8-Text.
+    .BIL speichert den Bildschirminhalt einschließlich Bildschirmattributen.
+
+    Der optionale Platzhalter {n} im Dateinamen wird von DeLaPro durch
+    die erste freie laufende Nummer ab 1 ersetzt.
+
+    Ohne Platzhalter wird eine vorhandene Datei überschrieben.
+    Ohne Registry-Eintrag verwendet DeLaPro intern DLP.TXT.
+
+    Die Funktion wartet auf die Fertigstellung der Datei und gibt
+    den tatsächlich verwendeten Dateinamen zurück.
+
+.PARAMETER Path
+    Dateiname mit Endung .TXT oder .BIL und optionalem Platzhalter {n}.
+    Das Zielverzeichnis muss bereits existieren.
+
+.PARAMETER TimeOut
+    Maximale Wartezeit auf die Bildschirmdatei.
+
+.EXAMPLE
+    Save-DLPScreenCapture -Path 'C:\Temp\Maske.txt'
+
+.EXAMPLE
+    Save-DLPScreenCapture -Path 'C:\Temp\Maske-{n}.txt'
+
+.EXAMPLE
+    Save-DLPScreenCapture -Path 'C:\Temp\Maske-{n}.bil'
+#>
+Function Save-DLPScreenCapture {
+    [CmdletBinding()]
+    Param(
+        [ValidatePattern('\.(txt|bil)$')]
+        [String]$Path="$env:TEMP\DLP.TXT",
+
+        [timespan]$TimeOut=[timespan]::FromSeconds(5),
+
+        [String]$App=$global:DlpAutoApp
+    )
+
+    $RegPath = 'HKCU:\SOFTWARE\easy - innovative software\Delapro\Settings'
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $File = $Path
+
+    If (-Not (Select-App -App $App)) {
+        throw 'Die Anwendung konnte nicht aktiviert werden.'
+    }
+
+    # DeLaPro verwendet beim Platzhalter {n} die erste freie Nummer.
+    If ($Path.Contains('{n}')) {
+        $n = 1
+        $File = $Path.Replace('{n}', "$n")
+
+        While (Test-Path -LiteralPath $File) {
+            $n++
+            $File = $Path.Replace('{n}', "$n")
+        }
+    } else {
+        # Alte Datei entfernen, damit nicht versehentlich der vorherige
+        # Bildschirminhalt ausgewertet wird.
+        If (Test-Path -LiteralPath $File -PathType Leaf) {
+            Remove-Item -LiteralPath $File -ErrorAction Stop
+        }
+    }
+
+    Set-ItemProperty -Path $RegPath -Name ScreenCapture `
+        -Value $Path -ErrorAction Stop
+
+    Write-Verbose "DeLaPro-Bildschirmexport: $File"
+
+    Send-Key -Keys '^{F9}'
+
+    Wait-FileAvailable -File ([WildcardPattern]::Escape($File)) -TimeOut $TimeOut
+
+    If (-Not (Test-Path -LiteralPath $File -PathType Leaf)) {
+        throw "DeLaPro-Bildschirmexport fehlgeschlagen: $File"
+    }
+
+    $File
+}
+
 Function Exit-AcrobatReader {
 
     $reader = @('AcroRd32', 'Acrobat')
