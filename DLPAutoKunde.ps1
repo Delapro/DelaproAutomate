@@ -11,6 +11,7 @@ Function New-Kunde {
         [ScriptBlock]$OnFirstPage,
         [ScriptBlock]$OnSecondPage,
         [ScriptBlock]$OnThirdPage,
+        [ScriptBlock]$OnFourthPage,
         [ScriptBlock]$OnSaved
     )
     
@@ -44,6 +45,18 @@ Function New-Kunde {
 
         If ($OnThirdPage) {
             Invoke-DLPStateAction -Action $OnThirdPage -Module 'Kunde' -State 'ThirdPage' -Data @{
+                KundenNummer = $KunNummer
+                Name = $KunName
+                Vorname = $KunVorname
+            }
+        }
+
+        # Vierte Kundenseite (E-Rechnungsparameter)
+        Send-Key -Keys "{F10}"
+        Start-Sleep -Milliseconds 100
+
+        If ($OnFourthPage) {
+            Invoke-DLPStateAction -Action $OnFourthPage -Module 'Kunde' -State 'FourthPage' -Data @{
                 KundenNummer = $KunNummer
                 Name = $KunName
                 Vorname = $KunVorname
