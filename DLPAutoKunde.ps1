@@ -52,7 +52,7 @@ Function New-Kunde {
         }
 
         # Vierte Kundenseite (E-Rechnungsparameter)
-        Send-Key -Keys "{F10}"
+        Send-Key -Keys "{PGDN}"
         Start-Sleep -Milliseconds 100
 
         If ($OnFourthPage) {
