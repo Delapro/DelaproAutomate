@@ -25,8 +25,8 @@ If (-Not $script:FirstPageCalled) {
 If ($script:SentKeys[0] -notlike '*001{ENTER}*') {
     throw "Kundennummer fehlt in der Tastensequenz: $($script:SentKeys[0])"
 }
-If (($script:SentKeys | Where-Object {$_ -eq '{F10}'}).Count -ne 3) {
-    throw 'New-Kunde muss den mehrseitigen Datensatz mit drei F10-Schritten abschließen.'
+If (($script:SentKeys | Where-Object {$_ -eq '{F10}'}).Count -ne 4) {
+    throw 'New-Kunde muss den mehrseitigen Datensatz mit vier F10-Schritten abschließen.'
 }
 
 Write-Host 'New-Kunde: OK'
