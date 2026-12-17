@@ -190,6 +190,12 @@ Function Send-Key {
         If ($global:DlpAutoSendKeySleep) {
             Start-Sleep -Milliseconds $global:DlpAutoSendKeySleep
         }
+        # Optionaler asciicast-Recorder. STRG+F9 ist der interne BIL-Export.
+        # Kein Hook bei deaktivierter Aufzeichnung; kein Pipeline-Output.
+        If ($Keys -ne '^{F9}' -and
+            (Get-Variable -Name DlpAutoScreenRecording -Scope Global -ValueOnly -ErrorAction Ignore)) {
+            Invoke-DLPScreenRecordingAfterKey
+        }
     }
 }
 
