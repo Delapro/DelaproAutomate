@@ -75,6 +75,63 @@ Try {
     Assert-True ($LiveLines.Count -eq 5) 'Deduplikation, Marker, Stop'
     Assert-True ((ConvertFrom-Json $LiveLines[3])[1] -eq 'm') 'Kapitelmarker'
     Assert-True (-Not (Get-DLPCastState)) 'Recorder freigegeben'
+    # Phase 2.1: Annotationen sind ohne Recorder wirkungslos.
+    $Before = $script:MockCalls
+    $NoOutput = @(
+        Show-DLPScreenRecordingOverlay -Text 'Aus'
+        Hide-DLPScreenRecordingOverlay
+        Show-DLPScreenRecordingHighlight -Row 1 -Column 1 -Width 1
+        Hide-DLPScreenRecordingHighlight
+        Show-DLPScreenRecordingMedia -Path 'missing.pdf'
+        Update-DLPScreenRecordingMedia -Page 2
+        Hide-DLPScreenRecordingMedia
+    )
+    Assert-True ($NoOutput.Count -eq 0 -and $script:MockCalls -eq $Before) 'Annotationen ohne Recorder sind No-ops'
+    $Assets = Join-Path $Temp 'assets'
+    $null = New-Item -ItemType Directory -Path $Assets
+    # Nur Referenztest: Dateiinhalt ist kein gültiges PDF und wird nicht gerendert.
+    [IO.File]::WriteAllText((Join-Path $Assets 'Muster ä.pdf'), 'test fixture')
+    $Extended = Join-Path $Temp 'extended.cast'
+    Start-DLPScreenRecording -Path $Extended -Rows 2 -Columns 2 -App 'Mock' -IniPath '' -SettleMilliseconds 0
+    $Before = $script:MockCalls
+    $Text = "Feld `"Name`"`nÄnderung"
+    Show-DLPScreenRecordingOverlay -Text $Text -Position top -DurationSeconds 3.5
+    Show-DLPScreenRecordingHighlight -Row 2 -Column 1 -Width 2 -Height 1 -Text 'Feld' -Color '#00ff00' -DimOpacity 0.5
+    Assert-Throws { Show-DLPScreenRecordingHighlight -Row 2 -Column 2 -Width 2 } 'Highlight außerhalb der Maske'
+    Assert-Throws { Update-DLPScreenRecordingMedia -Page 2 } 'Kein aktives Medium'
+    Assert-Throws { Show-DLPScreenRecordingMedia -Path '../secret.pdf' } 'Kein Pfad-Traversal'
+    Assert-Throws { Show-DLPScreenRecordingMedia -Path 'https://example.org/a.pdf' } 'Keine externe URL'
+    Assert-Throws { Show-DLPScreenRecordingMedia -Path 'assets/missing.pdf' } 'Fehlende Datei'
+    Show-DLPScreenRecordingMedia -Path 'assets\Muster ä.pdf' -Page 1
+    Assert-Throws { Update-DLPScreenRecordingMedia } 'Leeres Update'
+    Update-DLPScreenRecordingMedia -Page 2 -Zoom 1.5
+    Hide-DLPScreenRecordingMedia
+    Hide-DLPScreenRecordingHighlight
+    Hide-DLPScreenRecordingOverlay
+    Assert-True ($script:MockCalls -eq $Before) 'DLP-Ereignisse verursachen keinen Capture'
+    Add-DLPScreenRecordingMarker -Text 'Danach'
+    $null = Stop-DLPScreenRecording -FinalHoldSeconds 0
+    $ExtendedLines = [IO.File]::ReadAllLines($Extended)
+    $ExtendedHeader = ConvertFrom-Json $ExtendedLines[0]
+    Assert-True ($ExtendedHeader.dlp.version -eq 1) 'DLP-Header'
+    Assert-True ($null -eq $Header.dlp) 'Offline-Cast bleibt ohne Erweiterung'
+    Assert-True ($ExtendedLines.Count -eq 11) 'Header + Frame + 7 DLP-Events + Marker + Stop'
+    $Payloads = @()
+    For ($i=1; $i -lt $ExtendedLines.Count; $i++) {
+        $Event = ConvertFrom-Json $ExtendedLines[$i]
+        Assert-True ($Event[0] -ge 0) 'Nichtnegative Zeitdifferenz'
+        If ($Event[1] -eq 'dlp') {
+            Assert-True ($Event.Count -eq 3 -and $Event[2] -is [String]) 'DLP-Nutzdaten als JSON-String'
+            $Payloads += (ConvertFrom-Json $Event[2])
+        }
+    }
+    Assert-True ($Payloads.Count -eq 7) 'Sieben DLP-Ereignisse'
+    Assert-True ($Payloads[0].action -eq 'overlay' -and $Payloads[0].visible -eq $true -and $Payloads[0].text -ceq $Text -and $Payloads[0].duration -eq 3.5 -and $Payloads[0].position -eq 'top') 'Overlay und JSON-Escaping'
+    Assert-True ($Payloads[1].action -eq 'highlight' -and $Payloads[1].target -eq 'terminal' -and $Payloads[1].row -eq 2 -and $Payloads[1].column -eq 1 -and $Payloads[1].width -eq 2 -and $Payloads[1].height -eq 1 -and $Payloads[1].color -ceq '#00FF00' -and $Payloads[1].dimOpacity -eq 0.5) 'Highlight-Parameter'
+    Assert-True ($Payloads[2].action -eq 'show' -and $Payloads[2].type -eq 'pdf' -and $Payloads[2].src -ceq 'assets/Muster%20%C3%A4.pdf' -and $Payloads[2].page -eq 1) 'PDF-Referenz und URL-Kodierung'
+    Assert-True ($Payloads[3].action -eq 'update' -and $Payloads[3].page -eq 2 -and $Payloads[3].zoom -eq 1.5) 'Medien-Update'
+    Assert-True ($Payloads[4].action -eq 'hide' -and $Payloads[5].action -eq 'highlight' -and $Payloads[5].visible -eq $false -and $Payloads[6].action -eq 'overlay' -and $Payloads[6].visible -eq $false) 'Unabhängige Ebenen ausblenden'
+    Assert-True ((ConvertFrom-Json $ExtendedLines[9])[1] -eq 'm') 'Marker bleibt separater Ereignistyp'
     Write-Host 'Alle ScreenCast-Smoke-Tests erfolgreich.'
 } Finally {
     If (Get-DLPCastState) { Stop-DLPScreenRecording -FinalHoldSeconds 0 | Out-Null }
