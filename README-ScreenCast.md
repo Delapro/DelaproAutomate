@@ -1,21 +1,5 @@
 # DeLaPro ScreenCast – Implementierungsentwurf
 
-## Installation
-
-Alle Dateien aus diesem Paket in die Wurzel von DelaproAutomate kopieren (Tests in `Tests/`).
-Der Patch ändert nur `DLPAutoCommon.PS1` und `AutoLoadFiles.json`.
-Im Repository ausführen:
-
-```powershell
-git apply --check Integrate-ScreenCast.patch
-git apply Integrate-ScreenCast.patch
-. .\DLPAutoCommon.PS1
-. .\DLPAutoScreenCast.ps1
-Initialize-Automation
-```
-
-Falls die Dateien automatisch über `AutoLoadFiles.json` geladen werden, genügt das bisherige Ladeverfahren nach Anwendung des Patches. Der bestehende SVG-Exporter bleibt unverändert. Ohne Patch ist der manuelle Modus möglich.
-
 ## Offline: ANSI und CAST
 
 ```powershell
