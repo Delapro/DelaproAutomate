@@ -1,6 +1,7 @@
 {
   "Files": [
     "DLPAutoCommon.PS1",
+    "DLPAutoScreenCast.ps1",
     "DLPAutoKunde.ps1",
     "DLPAutoBehandler.PS1",
     "DLPAutoAuftrag.PS1",
