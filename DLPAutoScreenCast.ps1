@@ -154,7 +154,7 @@ Function New-DLPCastWriter {
 }
 
 Function Write-DLPCastHeader {
-    Param($Writer, [Int]$Rows, [Int]$Columns, [String[]]$Palette, [String]$Title, [Double]$IdleTimeLimit)
+    Param($Writer, [Int]$Rows, [Int]$Columns, [String[]]$Palette, [String]$Title, [Double]$IdleTimeLimit, [Switch]$DlpExtension)
     # VGA BGR-Reihenfolge -> ANSI RGB-Reihenfolge (auch bei TrueColor korrekt).
     $Order = @(0,4,2,6,1,5,3,7,8,12,10,14,9,13,11,15)
     $Header = [ordered]@{
@@ -165,13 +165,14 @@ Function Write-DLPCastHeader {
         }
         timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     }
+    If ($DlpExtension) { $Header['dlp'] = [ordered]@{ version = 1 } }
     If ($Title) { $Header['title'] = $Title }
     If ($IdleTimeLimit -gt 0) { $Header['idle_time_limit'] = $IdleTimeLimit }
     $Writer.WriteLine((ConvertTo-Json -InputObject $Header -Depth 6 -Compress))
 }
 
 Function Write-DLPCastEvent {
-    Param($Writer, [Double]$Interval, [ValidateSet('o','m')][String]$Code, [AllowEmptyString()][String]$Data)
+    Param($Writer, [Double]$Interval, [ValidateSet('o','m','dlp')][String]$Code, [AllowEmptyString()][String]$Data)
     $Event = @($Interval, $Code, $Data)
     $Writer.WriteLine((ConvertTo-Json -InputObject $Event -Compress))
 }
@@ -339,12 +340,13 @@ Function Start-DLPScreenRecording {
         Blink=[Bool]$Blink; SettleMilliseconds=$SettleMilliseconds; TimeOut=$TimeOut
         Automatic=(-Not $Manual); Busy=$true; Writer=$null; Clock=$null
         LastEventSeconds=0.0; LastFrame=$null; Frames=0; Failures=0
+        MediaType=$null
     }
     Try {
         $Bytes = Read-DLPCastLiveBil -State $State
         $Ansi = Convert-DLPCastBytesToAnsi -Bytes $Bytes -Rows $Rows -Columns $Columns -Palette $State.Palette -Blink:$Blink
         $State.Writer = New-DLPCastWriter -Path $Path -Force:$Force
-        Write-DLPCastHeader -Writer $State.Writer -Rows $Rows -Columns $Columns -Palette $State.Palette -Title $Title -IdleTimeLimit $IdleTimeLimit
+        Write-DLPCastHeader -Writer $State.Writer -Rows $Rows -Columns $Columns -Palette $State.Palette -Title $Title -IdleTimeLimit $IdleTimeLimit -DlpExtension
         Write-DLPCastEvent -Writer $State.Writer -Interval 0 -Code o -Data $Ansi
         $State.LastFrame = [Convert]::ToBase64String($Bytes)
         $State.Frames = 1
@@ -405,6 +407,159 @@ Function Add-DLPScreenRecordingMarker {
     $State = Get-DLPCastState
     If (-Not $State -or $State.Busy) { throw 'Keine freie DeLaPro-Aufzeichnung aktiv.' }
     Write-DLPCastTimedEvent -State $State -Code m -Data $Text -AtSeconds $State.Clock.Elapsed.TotalSeconds
+}
+
+
+# DLP extension v1. The three layers (media, overlay, highlight) are independent.
+# Explicit annotation calls do not capture a screen, send keys or wait.
+Function Get-DLPCastAnnotationState {
+    $State = Get-DLPCastState
+    If (-Not $State) { Return }
+    If ($State.Busy) { throw 'Bildschirmaufnahme läuft gerade; DLP-Ereignis nicht geschrieben.' }
+    $State
+}
+
+Function Write-DLPCastExtensionEvent {
+    Param($State, [System.Collections.IDictionary]$Payload)
+    $Json = ConvertTo-Json -InputObject $Payload -Depth 8 -Compress
+    Write-DLPCastTimedEvent -State $State -Code dlp -Data $Json -AtSeconds $State.Clock.Elapsed.TotalSeconds
+}
+
+<#
+.SYNOPSIS
+    Blendet einen Erklärungstext auf der Aufzeichnungs-Zeitachse ein.
+.DESCRIPTION
+    Klartext, kein HTML. Ersetzt das vorherige Overlay. Ohne aktive Aufnahme
+    keine Aktion. DurationSeconds > 0: automatische Ausblendung beim Abspielen
+    (keine Wartezeit im Skript); 0: bis Hide, Ersatz oder Aufzeichnungsende.
+#>
+Function Show-DLPScreenRecordingOverlay {
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory=$true)][ValidateNotNullOrEmpty()][String]$Text,
+        [ValidateSet('top','center','bottom')][String]$Position='bottom',
+        [ValidateRange(0.0,86400.0)][Double]$DurationSeconds=0
+    )
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    $Payload = [ordered]@{ action='overlay'; visible=$true; text=$Text; position=$Position.ToLowerInvariant() }
+    If ($DurationSeconds -gt 0) { $Payload['duration'] = $DurationSeconds }
+    Write-DLPCastExtensionEvent -State $State -Payload $Payload
+}
+
+Function Hide-DLPScreenRecordingOverlay {
+    [CmdletBinding()]
+    Param()
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    Write-DLPCastExtensionEvent -State $State -Payload ([ordered]@{ action='overlay'; visible=$false })
+}
+
+<#
+.SYNOPSIS
+    Markiert einen rechteckigen Bereich in Terminal-Zellen (1-basiert).
+.DESCRIPTION
+    Row/Column sind die linke obere Zelle. Width/Height sind Anzahl der Zellen.
+    Überschreitungen der aktuellen Bildschirmgröße werden abgewiesen. Die
+    Hervorhebung ist eine separate Ebene, keine Änderung der BIL/ANSI-Daten.
+#>
+Function Show-DLPScreenRecordingHighlight {
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory=$true)][ValidateRange(1,1000)][Int]$Row,
+        [Parameter(Mandatory=$true)][ValidateRange(1,1000)][Int]$Column,
+        [Parameter(Mandatory=$true)][ValidateRange(1,1000)][Int]$Width,
+        [ValidateRange(1,1000)][Int]$Height=1,
+        [String]$Text,
+        [ValidatePattern('^#[0-9A-Fa-f]{6}$')][String]$Color='#FFD54F',
+        [ValidateRange(0.0,1.0)][Double]$DimOpacity=0.35,
+        [ValidateRange(0.0,86400.0)][Double]$DurationSeconds=0
+    )
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    If (($Row + $Height - 1) -gt $State.Rows -or ($Column + $Width - 1) -gt $State.Columns) {
+        throw "Highlight liegt außerhalb der Bildschirmgröße ($($State.Columns)x$($State.Rows))."
+    }
+    $Payload = [ordered]@{
+        action='highlight'; visible=$true; target='terminal'
+        row=$Row; column=$Column; width=$Width; height=$Height
+        color=$Color.ToUpperInvariant(); dimOpacity=$DimOpacity
+    }
+    If ($Text) { $Payload['text'] = $Text }
+    If ($DurationSeconds -gt 0) { $Payload['duration'] = $DurationSeconds }
+    Write-DLPCastExtensionEvent -State $State -Payload $Payload
+}
+
+Function Hide-DLPScreenRecordingHighlight {
+    [CmdletBinding()]
+    Param()
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    Write-DLPCastExtensionEvent -State $State -Payload ([ordered]@{ action='highlight'; visible=$false })
+}
+
+<#
+.SYNOPSIS
+    Referenziert ein PDF oder Rasterbild relativ zur CAST-Datei.
+.DESCRIPTION
+    Phase 2.1: Datei vorher manuell bereitstellen (z.B. assets/Rechnung.pdf).
+    Kein Kopieren, keine URLs, keine absoluten Pfade und kein Verzeichniswechsel.
+    Der relative Dateipfad wird segmentweise URL-kodiert.
+#>
+Function Show-DLPScreenRecordingMedia {
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory=$true)][ValidateNotNullOrEmpty()][String]$Path,
+        [ValidateRange(1,1000000)][Int]$Page=1,
+        [ValidateRange(0.1,10.0)][Double]$Zoom=1
+    )
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    $Relative = $Path.Replace('\','/')
+    If ($Relative.StartsWith('./')) { $Relative = $Relative.Substring(2) }
+    $Parts = @($Relative.Split('/'))
+    If ($Relative -match '[:\x00-\x1f\x7f]' -or ($Parts | Where-Object { $_ -eq '' -or $_ -eq '.' -or $_ -eq '..' -or $_ -match '[. ]$' })) {
+        throw 'Medienpfad muss relativ zur CAST-Datei sein, ohne URLs oder ..-Segmente.'
+    }
+    $Extension = [IO.Path]::GetExtension($Relative).ToLowerInvariant()
+    $Type = Switch ($Extension) {
+        '.pdf' { 'pdf' }
+        { $_ -in @('.png','.jpg','.jpeg','.gif','.webp') } { 'image' }
+        Default { throw "Medientyp in Phase 2.1 nicht unterstützt: $Extension" }
+    }
+    If ($Type -ne 'pdf' -and $PSBoundParameters.ContainsKey('Page')) { throw 'Page ist nur für PDF zulässig.' }
+    $LocalPath = Join-Path (Split-Path -Parent $State.Path) $Relative
+    If (-Not (Test-Path -LiteralPath $LocalPath -PathType Leaf)) { throw "Mediendatei fehlt: $LocalPath (Phase 2.1 kopiert keine Dateien)." }
+    $Src = (@($Parts | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/')
+    $Payload = [ordered]@{ action='show'; type=$Type; src=$Src; zoom=$Zoom }
+    If ($Type -eq 'pdf') { $Payload['page'] = $Page }
+    Write-DLPCastExtensionEvent -State $State -Payload $Payload
+    $State.MediaType = $Type
+}
+
+Function Update-DLPScreenRecordingMedia {
+    [CmdletBinding()]
+    Param([ValidateRange(1,1000000)][Int]$Page, [ValidateRange(0.1,10.0)][Double]$Zoom)
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    If (-Not $State.MediaType) { throw 'Kein Medium aktiv.' }
+    $Payload = [ordered]@{ action='update' }
+    If ($PSBoundParameters.ContainsKey('Page')) {
+        If ($State.MediaType -ne 'pdf') { throw 'Page ist nur für PDF zulässig.' }
+        $Payload['page'] = $Page
+    }
+    If ($PSBoundParameters.ContainsKey('Zoom')) { $Payload['zoom'] = $Zoom }
+    If ($Payload.Count -eq 1) { throw 'Page oder Zoom angeben.' }
+    Write-DLPCastExtensionEvent -State $State -Payload $Payload
+}
+
+Function Hide-DLPScreenRecordingMedia {
+    [CmdletBinding()]
+    Param()
+    $State = Get-DLPCastAnnotationState
+    If (-Not $State) { Return }
+    Write-DLPCastExtensionEvent -State $State -Payload ([ordered]@{ action='hide' })
+    $State.MediaType = $null
 }
 
 <#

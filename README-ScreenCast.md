@@ -1,5 +1,21 @@
 # DeLaPro ScreenCast – Implementierungsentwurf
 
+## Installation
+
+Alle Dateien aus diesem Paket in die Wurzel von DelaproAutomate kopieren (Tests in `Tests/`).
+Der Patch ändert nur `DLPAutoCommon.PS1` und `AutoLoadFiles.json`.
+Im Repository ausführen:
+
+```powershell
+git apply --check Integrate-ScreenCast.patch
+git apply Integrate-ScreenCast.patch
+. .\DLPAutoCommon.PS1
+. .\DLPAutoScreenCast.ps1
+Initialize-Automation
+```
+
+Falls die Dateien automatisch über `AutoLoadFiles.json` geladen werden, genügt das bisherige Ladeverfahren nach Anwendung des Patches. Der bestehende SVG-Exporter bleibt unverändert. Ohne Patch ist der manuelle Modus möglich.
+
 ## Offline: ANSI und CAST
 
 ```powershell
@@ -51,3 +67,34 @@ pwsh -NoProfile -File .\Tests\Test-DLPAutoScreenCast.ps1
 ```
 
 Der Smoke-Test erzeugt synthetische BIL-Dateien und überprüft Unicode, RGB, INI-Palette, EOF, ungültige Dateigröße, JSON-Header, relative Zeit, Überschreibschutz und den Recorder mit gemockter Aufnahme. Nicht in dieser Umgebung ausführbar: PowerShell und DeLaPro fehlen. Auch die tatsächliche Wiedergabe muss noch getestet werden. Patch anhand der öffentlich sichtbaren Quellcodeausschnitte erstellt, nicht gegen einen vollständigen Checkout getestet. Vor produktivem Einsatz unter Windows testen, insbesondere aktive Fenster, GET-Eingabe, Registry-Wiederherstellung und Timing.
+
+## Phase 2.1: DLP-Ereignisse und Annotationen
+
+Bereits in bestehende Skripte einbindbar (neue Datei laden). Ohne aktive Aufnahme sind die sieben Annotation-/Medienfunktionen bei gültigen Parametern No-ops; bei laufender Aufnahme werden sie auf derselben Zeitachse gespeichert. Kein Send-Key, kein Screenshot, kein automatisches Warten.
+
+```powershell
+Show-DLPScreenRecordingOverlay -Text 'Kundennummer eingeben' -Position bottom
+Show-DLPScreenRecordingHighlight -Row 5 -Column 20 -Width 12 -Height 1 `
+    -Text 'Kundennummer' -Color '#FFD54F' -DimOpacity 0.35
+# Bestehende Eingabefunktionen aufrufen
+Hide-DLPScreenRecordingHighlight
+Hide-DLPScreenRecordingOverlay
+
+# Oder Anzeige nach 5 Sekunden Aufzeichnungszeit automatisch beenden:
+Show-DLPScreenRecordingOverlay -Text 'Daten kontrollieren' -DurationSeconds 5
+```
+
+Zeilen und Spalten 1-basiert; tatsächliche Feldpositionen in DeLaPro ermitteln. Eine Annotation je Ebene, unabhängig von der Medienebene. Dauer verlängert die Aufzeichnung nicht und wartet nicht. Für bewusst lesbare Pausen nur bei Bedarf `Start-Sleep` im Aufnahmeskript ergänzen. Vorhandene Aufzeichnungen müssen nicht geändert werden. Standardplayer zeigen nur die Terminaldaten, keine DLP-Annotationen; tatsächliche Kompatibilität noch testen.
+
+```powershell
+# assets/Rechnung.pdf muss bereits neben der CAST-Datei im assets-Ordner liegen.
+Show-DLPScreenRecordingMedia -Path 'assets/Rechnung.pdf' -Page 1
+Update-DLPScreenRecordingMedia -Page 2 -Zoom 1.25
+Hide-DLPScreenRecordingMedia
+```
+
+Phase 2.1 schreibt Referenzen auf vorhandene PDF-/Rasterbild-Dateien, kopiert sie aber noch nicht. Relative Pfade beziehen sich auf das CAST-Verzeichnis, nicht auf das aktuelle Arbeitsverzeichnis. PDF-Inhalt wird nicht geprüft. Die neuen Funktionen schreiben DLP-Ereignisse auch im manuellen Aufnahmemodus. Bei aktiver Aufnahme werden ungültige Medienpfade und Highlights außerhalb des Bildschirms als Fehler gemeldet. Die normalen PowerShell-Parameterprüfungen gelten auch ohne aktive Aufnahme.
+
+[Formatspezifikation (Entwurf v1)](Docs/DLPCast-Specification.md) · [Roadmap Phase 2.2–2.6](Docs/ScreenCast-Roadmap.md)
+
+Upgrade von Phase 1: nur `DLPAutoScreenCast.ps1` ersetzen und Tests/Docs aktualisieren; vorhandenen Integrationspatch **nicht erneut anwenden**, falls schon installiert. Alte Aufnahme vorher beenden. Die Smoke-Tests wurden um die DLP-Events ergänzt, aber hier mangels PowerShell nicht ausgeführt. Player, PDF-Anzeige, Synchronisierung und automatische Vorschau-Integration sind weiterhin geplant.
